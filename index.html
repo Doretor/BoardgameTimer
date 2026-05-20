@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Minutnik do Planszówek</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0; padding: 0;
+            background-color: #1a1a1a; color: white;
+            font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;
+            height: 100vh; overflow: hidden;
+            display: flex; justify-content: center; align-items: center;
+            user-select: none; 
+            -webkit-tap-highlight-color: transparent; 
+        }
+
+        /* --- EKRAN USTAWIEŃ --- */
+        #setup-screen {
+            display: flex; flex-direction: column; gap: 2vh;
+            background: #1a1a1a; padding: 40px; border-radius: 15px;
+        }
+        .input-group {
+            display: flex; justify-content: flex-end; align-items: center; gap: 15px;
+            font-size: 3.5vmin;
+        }
+        input {
+            background: #2b2b2b; color: white;
+            border: none; padding: 10px; border-radius: 5px;
+            font-size: 4vmin; width: 25vmin; text-align: center;
+        }
+        input:focus { outline: 2px solid #555; }
+        button {
+            background: #3a3a3a; color: white;
+            border: none; padding: 15px 30px; border-radius: 8px;
+            font-size: 4.5vmin; font-weight: bold; cursor: pointer;
+            transition: background 0.2s;
+        }
+        button:active { background: #555; }
+
+        /* --- EKRAN MINUTNIKA --- */
+        #timer-screen {
+            display: none; 
+            flex-direction: column;
+            width: 100%; height: 100%;
+            background: linear-gradient(135deg, #000000, #222222);
+        }
+
+        /* Strefa klikalna (Reset) zajmuje większość ekranu */
+        #reset-area {
+            flex: 1;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            cursor: pointer;
+        }
+
+        #time-display {
+            font-size: 30vmin; 
+            font-weight: bold;
+            color: white;
+            text-shadow: 0 0 2vmin #444444; 
+            transition: color 0.3s, text-shadow 0.3s;
+            margin-bottom: 2vmin;
+        }
+
+        #time-display.warning {
+            color: #ff4444;
+            text-shadow: 0 0 3vmin #660000;
+        }
+
+        #info-display {
+            font-size: 4vmin;
+            color: #777777;
+            transition: color 0.3s;
+            text-align: center;
+            padding: 0 20px;
+        }
+        #info-display.paused { color: #ffcc00; }
+
+        /* Dolny pasek z przyciskami (Pauza / Ustawienia) */
+        #controls-bar {
+            display: flex; justify-content: center; gap: 4vmin;
+            padding: 4vmin;
+            background: rgba(0, 0, 0, 0.3);
+        }
+        .control-btn {
+            background: #333;
+            font-size: 3.5vmin;
+            padding: 3vmin 6vmin;
+            margin: 0;
+        }
+        .control-btn.active {
+            background: #ffcc00;
+            color: black;
+        }
+
+    </style>
+</head>
+<body>
+
+    <div id="setup-screen">
+        <div class="input-group">
+            <label>Czas całkowity (s):</label>
+            <input type="number" id="time-input" value="120">
+        </div>
+        <div class="input-group">
+            <label>I ostrzeżenie (s):</label>
+            <input type="number" id="warn1-input" value="30">
+        </div>
+        <div class="input-group">
+            <label>II ostrzeżenie (s):</label>
+            <input type="number" id="warn2-input" value="10">
+        </div>
+        <button id="start-btn" style="margin-top: 20px;">Start</button>
+    </div>
+
+    <div id="timer-screen">
+        <div id="reset-area">
+            <div id="time-display">00:00</div>
+            <div id="info-display">Stuknij tutaj lub [Spacja], aby zresetować</div>
+        </div>
+        
+        <div id="controls-bar">
+            <button id="btn-pause" class="control-btn">⏸ Pauza (P)</button>
+            <button id="btn-menu" class="control-btn">⚙ Ustawienia (ESC)</button>
+        </div>
+    </div>
+
+    <audio id="audio-tick" src="tiktak.mp3" preload="auto"></audio>
+    <audio id="audio-last" src="lastchance.mp3" preload="auto"></audio>
+    <audio id="audio-end" src="end.mp3" preload="auto"></audio>
+
+    <script>
+        const setupScreen = document.getElementById('setup-screen');
+        const timerScreen = document.getElementById('timer-screen');
+        const timeInput = document.getElementById('time-input');
+        const warn1Input = document.getElementById('warn1-input');
+        const warn2Input = document.getElementById('warn2-input');
+        
+        const timeDisplay = document.getElementById('time-display');
+        const infoDisplay = document.getElementById('info-display');
+        const resetArea = document.getElementById('reset-area');
+        
+        const btnStart = document.getElementById('start-btn');
+        const btnPause = document.getElementById('btn-pause');
+        const btnMenu = document.getElementById('btn-menu');
+        
+        const audioTick = document.getElementById('audio-tick');
+        const audioLast = document.getElementById('audio-last');
+        const audioEnd = document.getElementById('audio-end');
+
+        let startTime = 0;
+        let warningTime1 = 0;
+        let warningTime2 = 0;
+        let currentTime = 0;
+        let timerInterval = null;
+        let isRunning = false;
+        let isPaused = false;
+        
+        // Zmienna śledząca aktualnie odtwarzany dźwięk
+        let currentAudio = null;
+
+        if (localStorage.getItem('boardTimer_total')) timeInput.value = localStorage.getItem('boardTimer_total');
+        if (localStorage.getItem('boardTimer_warn1')) warn1Input.value = localStorage.getItem('boardTimer_warn1');
+        if (localStorage.getItem('boardTimer_warn2')) warn2Input.value = localStorage.getItem('boardTimer_warn2');
+
+        const formatTime = (seconds) => {
+            const mins = Math.floor(seconds / 60);
+            const secs = seconds % 60;
+            return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+        };
+
+        const updateDisplay = () => {
+            timeDisplay.textContent = formatTime(currentTime);
+            
+            if (currentTime <= warningTime1) {
+                timeDisplay.classList.add('warning');
+            } else {
+                timeDisplay.classList.remove('warning');
+            }
+
+            if (isPaused) {
+                infoDisplay.classList.add('paused');
+                infoDisplay.textContent = "Gra zapauzowana";
+                btnPause.classList.add('active');
+                btnPause.textContent = "▶ Wznów (P)";
+            } else {
+                infoDisplay.classList.remove('paused');
+                infoDisplay.textContent = "Stuknij tutaj lub [Spacja], aby zresetować";
+                btnPause.classList.remove('active');
+                btnPause.textContent = "⏸ Pauza (P)";
+            }
+        };
+
+        const playSound = (audioElement) => {
+            if (currentAudio) {
+                currentAudio.pause();
+                currentAudio.currentTime = 0;
+            }
+            
+            currentAudio = audioElement;
+            currentAudio.currentTime = 0;
+            currentAudio.play().catch(e => console.log("Audio zablokowane:", e));
+        };
+
+        const tick = () => {
+            if (isRunning && !isPaused && currentTime > 0) {
+                currentTime--;
+                updateDisplay();
+
+                if (currentTime === warningTime1) playSound(audioTick);
+                if (currentTime === warningTime2) playSound(audioLast);
+                if (currentTime === 0) {
+                    playSound(audioEnd);
+                    isRunning = false;
+                }
+            }
+        };
+
+        const startTimer = () => {
+            startTime = parseInt(timeInput.value, 10);
+            warningTime1 = parseInt(warn1Input.value, 10);
+            warningTime2 = parseInt(warn2Input.value, 10);
+            
+            if (isNaN(startTime) || startTime <= 0 || isNaN(warningTime1) || warningTime1 < 0 || isNaN(warningTime2) || warningTime2 < 0) {
+                alert("Podaj poprawne wartości liczbowe!");
+                return;
+            }
+
+            localStorage.setItem('boardTimer_total', startTime);
+            localStorage.setItem('boardTimer_warn1', warningTime1);
+            localStorage.setItem('boardTimer_warn2', warningTime2);
+
+            audioTick.play().then(() => audioTick.pause()).catch(() => {});
+            audioLast.play().then(() => audioLast.pause()).catch(() => {});
+            audioEnd.play().then(() => audioEnd.pause()).catch(() => {});
+
+            currentTime = startTime;
+            isRunning = true;
+            isPaused = false;
+            currentAudio = null;
+
+            setupScreen.style.display = 'none';
+            timerScreen.style.display = 'flex';
+            updateDisplay();
+
+            if (timerInterval) clearInterval(timerInterval);
+            timerInterval = setInterval(tick, 1000);
+        };
+
+        const resetTimer = () => {
+            if (isPaused) {
+                isPaused = false;
+            } else {
+                currentTime = startTime;
+                isRunning = true;
+            }
+            
+            if (currentAudio) {
+                currentAudio.pause();
+                currentAudio.currentTime = 0;
+                currentAudio = null;
+            }
+            
+            updateDisplay();
+        };
+
+        const togglePause = () => {
+            if (isRunning || isPaused) {
+                isPaused = !isPaused;
+                
+                if (isPaused) {
+                    if (currentAudio) currentAudio.pause();
+                } else {
+                    if (currentAudio) currentAudio.play().catch(() => {});
+                }
+                
+                updateDisplay();
+            }
+        };
+
+        const backToMenu = () => {
+            isRunning = false;
+            isPaused = false;
+            if (timerInterval) clearInterval(timerInterval);
+            
+            if (currentAudio) {
+                currentAudio.pause();
+                currentAudio.currentTime = 0;
+                currentAudio = null;
+            }
+            
+            timerScreen.style.display = 'none';
+            setupScreen.style.display = 'flex';
+        };
+
+        // --- Obsługa zdarzeń ---
+        btnStart.addEventListener('click', startTimer);
+        
+        resetArea.addEventListener('click', resetTimer);
+        
+        btnPause.addEventListener('click', togglePause);
+        btnMenu.addEventListener('click', backToMenu);
+
+        document.addEventListener('keydown', (e) => {
+            if (timerScreen.style.display !== 'flex') return;
+
+            if (e.code === 'Space') {
+                e.preventDefault(); 
+                resetTimer();
+            } else if (e.code === 'KeyP') {
+                togglePause();
+            } else if (e.code === 'Escape') {
+                backToMenu();
+            }
+        });
+    </script>
+</body>
+</html>
